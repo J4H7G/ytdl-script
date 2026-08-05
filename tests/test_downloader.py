@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 import downloader
@@ -16,6 +17,10 @@ sys.path.insert(0, _REPO)
 if "yt_dlp" not in sys.modules:
     sys.modules["yt_dlp"] = MagicMock()
     sys.modules["yt_dlp.utils"] = MagicMock()
+
+
+class _FakeCancelled(Exception):
+    """Real exception used to stand in for yt_dlp.utils.DownloadCancelled."""
 
 
 class TestGetFormatString(unittest.TestCase):
@@ -43,6 +48,20 @@ class TestGetFormatString(unittest.TestCase):
         self.assertEqual(downloader.get_format_string("garbage"),
                          "bestvideo+bestaudio/best")
 
+    def test_custom_uses_provided_format(self):
+        self.assertEqual(downloader.get_format_string("custom", "bestvideo+bestaudio"),
+                         "bestvideo+bestaudio")
+
+    def test_custom_empty_falls_back_to_best(self):
+        self.assertEqual(downloader.get_format_string("custom"),
+                         "bestvideo+bestaudio/best")
+        self.assertEqual(downloader.get_format_string("custom", "   "),
+                         "bestvideo+bestaudio/best")
+
+    def test_custom_strips_whitespace(self):
+        self.assertEqual(downloader.get_format_string("custom", "  best  "),
+                         "best")
+
 
 class TestGetPostprocessors(unittest.TestCase):
     """Tests for get_postprocessors()."""
@@ -54,7 +73,7 @@ class TestGetPostprocessors(unittest.TestCase):
         self.assertEqual(pp[0]["preferedformat"], "mp3")
 
     def test_non_audio_returns_empty(self):
-        for mode in ("best", "1080p", "720p", "480p"):
+        for mode in ("best", "1080p", "720p", "480p", "custom"):
             self.assertEqual(downloader.get_postprocessors(mode), [])
 
 
@@ -175,6 +194,11 @@ class TestBuildOpts(unittest.TestCase):
         self.assertEqual(opts["format"], "bestaudio/best")
         self.assertEqual(opts["postprocessors"][0]["key"], "FFmpegVideoConvertor")
 
+    def test_custom_format_applied(self):
+        opts = downloader.build_opts("custom", custom_format="bestvideo[height<=1440]+bestaudio")
+        self.assertEqual(opts["format"], "bestvideo[height<=1440]+bestaudio")
+        self.assertNotIn("postprocessors", opts)
+
     # def test_custom_paths(self):
     #     opts = downloader.build_opts("best", ffmpeg_path="/custom/ff", download_dir="/custom/dl")
     #     self.assertEqual(opts["ffmpeg_location"], "/custom/ff")
@@ -210,6 +234,43 @@ class TestBuildOpts(unittest.TestCase):
     def test_invalid_start_time_ignores_ranges(self):
         opts = downloader.build_opts("best", start_time="not-a-time")
         self.assertNotIn("download_ranges", opts)
+
+    def test_cancel_event_adds_cancel_and_postprocessor_hooks(self):
+        ev = threading.Event()
+        opts = downloader.build_opts("best", cancel_event=ev)
+        self.assertIn("progress_hooks", opts)
+        self.assertIn("postprocessor_hooks", opts)
+        self.assertIs(opts["progress_hooks"][0], opts["postprocessor_hooks"][0])
+
+    def test_cancel_event_wraps_user_progress_hook(self):
+        ev = threading.Event()
+        calls = []
+        opts = downloader.build_opts(
+            "best", progress_hook=lambda d: calls.append(d), cancel_event=ev
+        )
+        opts["progress_hooks"][0]({"status": "downloading"})
+        self.assertEqual(len(calls), 1)
+
+    def test_cancel_hook_raises_when_event_set(self):
+        ev = threading.Event()
+        ev.set()
+        with patch("yt_dlp.utils.DownloadCancelled", _FakeCancelled):
+            opts = downloader.build_opts("best", cancel_event=ev)
+        with self.assertRaises(_FakeCancelled):
+            opts["progress_hooks"][0]({"status": "downloading"})
+
+    def test_cancel_hook_does_not_raise_when_event_unset(self):
+        ev = threading.Event()
+        with patch("yt_dlp.utils.DownloadCancelled", _FakeCancelled):
+            opts = downloader.build_opts("best", cancel_event=ev)
+        opts["progress_hooks"][0]({"status": "downloading"})
+
+
+class TestCancelMessage(unittest.TestCase):
+    """Tests for the cancellation message constant."""
+
+    def test_cancel_message_defined(self):
+        self.assertEqual(downloader.CANCEL_MESSAGE, "Download cancelled by user.")
 
 
 class TestDownloadOne(unittest.TestCase):
@@ -248,7 +309,48 @@ class TestDownloadOne(unittest.TestCase):
         mock_build.assert_called_once_with(
             "1080p", progress_hook=None, start_time="01:00", end_time="02:00",
             ffmpeg_path="/ff", download_dir="/dl", logger=None, overwrite=False,
+            cancel_event=None, custom_format=None,
         )
+
+    @patch.object(downloader, "build_opts")
+    @patch("yt_dlp.YoutubeDL")
+    def test_custom_format_forwarded_to_build_opts(self, MockYDL, mock_build):
+        mock_build.return_value = {}
+        downloader.download_one("url", "custom", custom_format="bestvideo+bestaudio")
+        _, kwargs = mock_build.call_args
+        self.assertEqual(kwargs["custom_format"], "bestvideo+bestaudio")
+
+    def test_cancel_event_set_before_start_returns_cancelled(self):
+        ev = threading.Event()
+        ev.set()
+        url, ok, err = downloader.download_one("url", "best", cancel_event=ev)
+        self.assertFalse(ok)
+        self.assertEqual(err, downloader.CANCEL_MESSAGE)
+
+    @patch.object(downloader, "build_opts")
+    @patch("yt_dlp.YoutubeDL")
+    def test_cancel_during_download_classified_as_cancelled(self, MockYDL, mock_build):
+        ev = threading.Event()
+        mock_build.return_value = {"format": "best"}
+        instance = MockYDL.return_value.__enter__.return_value
+
+        def abort_download(*args):
+            ev.set()
+            raise RuntimeError("hook cancelled")
+
+        instance.download.side_effect = abort_download
+        url, ok, err = downloader.download_one("url", "best", cancel_event=ev)
+        self.assertFalse(ok)
+        self.assertEqual(err, downloader.CANCEL_MESSAGE)
+
+    @patch.object(downloader, "build_opts")
+    @patch("yt_dlp.YoutubeDL")
+    def test_cancel_event_forwarded_to_build_opts(self, MockYDL, mock_build):
+        mock_build.return_value = {}
+        ev = threading.Event()
+        downloader.download_one("url", "best", cancel_event=ev)
+        _, kwargs = mock_build.call_args
+        self.assertIs(kwargs["cancel_event"], ev)
 
 
 class TestDownloadBatch(unittest.TestCase):
@@ -271,6 +373,29 @@ class TestDownloadBatch(unittest.TestCase):
         results = downloader.download_batch(["url1", "url2"], "best")
         self.assertEqual(len(results), 2)
         self.assertTrue(all(r[1] for r in results))
+
+    @patch.object(downloader, "download_one")
+    def test_single_url_forwards_cancel_event(self, mock_dl):
+        mock_dl.return_value = ("u", True, None)
+        ev = threading.Event()
+        downloader.download_batch(["u"], "best", cancel_event=ev)
+        _, kwargs = mock_dl.call_args
+        self.assertIs(kwargs["cancel_event"], ev)
+
+    @patch.object(downloader, "download_one")
+    def test_multiple_urls_forward_cancel_event(self, mock_dl):
+        mock_dl.side_effect = [("u1", True, None), ("u2", True, None)]
+        ev = threading.Event()
+        downloader.download_batch(["u1", "u2"], "best", cancel_event=ev)
+        for call in mock_dl.call_args_list:
+            self.assertIs(call.kwargs["cancel_event"], ev)
+
+    @patch.object(downloader, "download_one")
+    def test_single_url_forwards_custom_format(self, mock_dl):
+        mock_dl.return_value = ("u", True, None)
+        downloader.download_batch(["u"], "custom", custom_format="bestvideo+bestaudio")
+        _, kwargs = mock_dl.call_args
+        self.assertEqual(kwargs["custom_format"], "bestvideo+bestaudio")
 
 
 class TestCheckForUpdates(unittest.TestCase):
@@ -305,7 +430,8 @@ class TestConstants(unittest.TestCase):
     def test_modes_dict(self):
         self.assertIn("best", downloader.MODES.values())
         self.assertIn("audio", downloader.MODES.values())
-        self.assertEqual(len(downloader.MODES), 5)
+        self.assertIn("custom", downloader.MODES.values())
+        self.assertEqual(len(downloader.MODES), 6)
 
     def test_max_workers_positive(self):
         self.assertGreater(downloader.MAX_WORKERS, 0)

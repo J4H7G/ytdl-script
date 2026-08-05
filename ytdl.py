@@ -5,13 +5,29 @@ timeframe, then delegates to downloader.py for the actual downloads.
 """
 
 import os
+import signal
+import threading
 from typing import Optional
 
 from downloader import (
     MAX_WORKERS,
     DEFAULT_FFMPEG_PATH, DEFAULT_DOWNLOAD_DIR,
     LogCollector, validate_ffmpeg, check_for_updates, download_batch,
+    CANCEL_MESSAGE,
 )
+
+
+def _install_cancel_handler(cancel_event: threading.Event) -> None:
+    """Install a SIGINT handler that cancels downloads instead of aborting.
+
+    Pressing Ctrl+C sets ``cancel_event`` so in-flight downloads stop cleanly
+    and the script exits normally. Avoids a background console-read thread,
+    which can stall subprocess launches (Deno/FFmpeg) on Windows.
+    """
+    def handler(signum: int, frame: object) -> None:
+        cancel_event.set()
+
+    signal.signal(signal.SIGINT, handler)
 
 
 def progress_hook(d: dict) -> None:
@@ -37,9 +53,22 @@ def prompt_mode() -> str:
     print("  3) 720p")
     print("  4) 480p")
     print("  5) Audio only (MP3)")
-    choice = input("Select [1-5] (default 1): ").strip() or "1"
-    modes = {"1": "best", "2": "1080p", "3": "720p", "4": "480p", "5": "audio"}
+    print("  6) Custom (paste format string)")
+    choice = input("Select [1-6] (default 1): ").strip() or "1"
+    modes = {"1": "best", "2": "1080p", "3": "720p", "4": "480p", "5": "audio",
+             "6": "custom"}
     return modes.get(choice, "best")
+
+
+def prompt_custom_format() -> str:
+    """Prompt user to paste a custom yt-dlp format string.
+
+    Returns:
+        The format string, or empty string if nothing was entered.
+    """
+    print("\nCustom format string (yt-dlp --format):")
+    print("  Example: bestvideo[height<=1440]+bestaudio/best[height<=1440]")
+    return input("  Format: ").strip()
 
 
 def prompt_timeframe() -> tuple[Optional[str], Optional[str]]:
@@ -102,6 +131,12 @@ def main() -> None:
         return
 
     mode = prompt_mode()
+    custom_format = None
+    if mode == "custom":
+        custom_format = prompt_custom_format()
+        if not custom_format:
+            print("No format string provided.")
+            return
     start_time, end_time = prompt_timeframe()
     ffmpeg_path, download_dir = prompt_paths()
     overwrite = prompt_overwrite()
@@ -114,15 +149,30 @@ def main() -> None:
 
     os.makedirs(download_dir, exist_ok=True)
 
-    print(f"\nDownloading {len(urls)} video(s) in mode '{mode}' with {MAX_WORKERS} workers...\n")
+    print(f"\nDownloading {len(urls)} video(s) in mode '{mode}' with {MAX_WORKERS} workers...")
+    if custom_format:
+        print(f"Using custom format: {custom_format}")
+    print("Press Ctrl+C to cancel downloads.\n")
+
+    cancel_event = threading.Event()
+    _install_cancel_handler(cancel_event)
 
     logger = LogCollector()
-    results = download_batch(urls, mode, progress_hook=progress_hook,
-                             start_time=start_time, end_time=end_time,
-                             ffmpeg_path=ffmpeg_path, download_dir=download_dir,
-                             logger=logger, overwrite=overwrite)
+    try:
+        results = download_batch(urls, mode, progress_hook=progress_hook,
+                                 start_time=start_time, end_time=end_time,
+                                 ffmpeg_path=ffmpeg_path, download_dir=download_dir,
+                                 logger=logger, overwrite=overwrite,
+                                 cancel_event=cancel_event, custom_format=custom_format)
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    failed = [r for r in results if not r[1]]
+    cancelled = [r for r in results if not r[1] and r[2] == CANCEL_MESSAGE]
+    failed = [r for r in results if not r[1] and r[2] != CANCEL_MESSAGE]
+    if cancelled:
+        print(f"\n{len(cancelled)} download(s) cancelled:")
+        for url, _, _ in cancelled:
+            print(f"  {url}")
     if failed:
         print(f"\n{len(failed)} download(s) failed:")
         for url, _, err in failed:

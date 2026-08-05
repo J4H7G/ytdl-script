@@ -6,6 +6,15 @@ __pycache__/
 # C extensions
 *.so
 
+# AI bullshit
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+codex.md
+.codex/
+GEMINI.md
+.gemini/
+
 # Distribution / packaging
 .Python
 build/

@@ -8,6 +8,7 @@ import yt_dlp
 import os
 import sys
 import subprocess
+import threading
 from typing import Any, Callable, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
@@ -47,12 +48,16 @@ DEFAULT_DOWNLOAD_DIR = os.path.abspath(
 
 MAX_WORKERS = 4
 
+CANCEL_MESSAGE = "Download cancelled by user."
+"""Error message returned for downloads aborted via a cancel event."""
+
 MODES = {
     "Best quality (video+audio)": "best",
     "1080p": "1080p",
     "720p": "720p",
     "480p": "480p",
     "Audio only (MP3)": "audio",
+    "Custom (paste format string)": "custom",
 }
 """Human-readable label -> internal mode key mapping used by both frontends."""
 
@@ -120,12 +125,16 @@ class LogCollector:
         self.entries.append(msg)
 
 
-def get_format_string(mode: str) -> str:
+def get_format_string(mode: str, custom_format: Optional[str] = None) -> str:
     """Return the yt-dlp format string for the given mode.
 
     Args:
-        mode: One of 'best', '1080p', '720p', '480p', or 'audio'.
+        mode: One of 'best', '1080p', '720p', '480p', 'audio', or 'custom'.
+        custom_format: yt-dlp format string used when mode == 'custom'.
+            Falls back to the best-quality string if empty or None.
     """
+    if mode == "custom":
+        return (custom_format or "").strip() or "bestvideo+bestaudio/best"
     if mode == "audio":
         return "bestaudio/best"
     if mode == "best":
@@ -170,6 +179,28 @@ def parse_time(time_str: str):
         return None
 
 
+def _cancel_check_hook(
+    cancel_event: threading.Event,
+    progress_hook: Optional[Callable],
+) -> Callable[[dict], None]:
+    """Wrap a progress hook with a cancellation check.
+
+    Returns a hook that raises ``yt_dlp.utils.DownloadCancelled`` as soon as
+    ``cancel_event`` is set, aborting the current yt-dlp download. Otherwise it
+    forwards the status dict to ``progress_hook``. Usable for both
+    ``progress_hooks`` and ``postprocessor_hooks``.
+    """
+    from yt_dlp.utils import DownloadCancelled
+
+    def hook(d: dict) -> None:
+        if cancel_event.is_set():
+            raise DownloadCancelled(CANCEL_MESSAGE)
+        if progress_hook:
+            progress_hook(d)
+
+    return hook
+
+
 def build_opts(
     mode: str,
     progress_hook: Optional[Callable] = None,
@@ -179,11 +210,13 @@ def build_opts(
     download_dir: Optional[str] = None,
     logger: Optional[LogCollector] = None,
     overwrite: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+    custom_format: Optional[str] = None,
 ) -> dict[str, Any]:
     """Build the yt-dlp options dict for a single download.
 
     Args:
-        mode: Download mode key (best/1080p/720p/480p/audio).
+        mode: Download mode key (best/1080p/720p/480p/audio/custom).
         progress_hook: Optional callback passed to yt-dlp progress_hooks.
         start_time: Trim start as HH:MM:SS. None = no trim.
         end_time: Trim end as HH:MM:SS. None = download to finish.
@@ -191,12 +224,14 @@ def build_opts(
         download_dir: Override download directory. None uses DEFAULT_DOWNLOAD_DIR.
         logger: Optional LogCollector to capture yt-dlp output.
         overwrite: If True, overwrite existing files.
+        cancel_event: Optional Event. When set, in-flight downloads abort.
+        custom_format: yt-dlp format string used when mode == 'custom'.
     """
     out_dir = os.path.abspath(download_dir) if download_dir else DEFAULT_DOWNLOAD_DIR
     ff_path = os.path.abspath(ffmpeg_path) if ffmpeg_path else DEFAULT_FFMPEG_PATH
 
     opts = {
-        "format": get_format_string(mode),
+        "format": get_format_string(mode, custom_format),
         "outtmpl": os.path.join(out_dir, "%(title)s.%(ext)s"),
         "ffmpeg_location": ff_path,
         "ignoreconfig": True,
@@ -207,7 +242,11 @@ def build_opts(
     postprocessors = get_postprocessors(mode)
     if postprocessors:
         opts["postprocessors"] = postprocessors
-    if progress_hook:
+    if cancel_event is not None:
+        hook = _cancel_check_hook(cancel_event, progress_hook)
+        opts["progress_hooks"] = [hook]
+        opts["postprocessor_hooks"] = [hook]
+    elif progress_hook:
         opts["progress_hooks"] = [progress_hook]
     if logger:
         opts["logger"] = logger
@@ -232,20 +271,33 @@ def download_one(
     download_dir: Optional[str] = None,
     logger: Optional[LogCollector] = None,
     overwrite: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+    custom_format: Optional[str] = None,
 ) -> tuple[str, bool, Optional[str]]:
     """Download a single URL.
+
+    Args:
+        cancel_event: Optional Event. When set, the download aborts and the
+            result is reported as cancelled.
+        custom_format: yt-dlp format string used when mode == 'custom'.
 
     Returns:
         Tuple of (url, success, error_message). error_message is None on success.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return (url, False, CANCEL_MESSAGE)
+
     opts = build_opts(mode, progress_hook=progress_hook, start_time=start_time,
                       end_time=end_time, ffmpeg_path=ffmpeg_path, download_dir=download_dir,
-                      logger=logger, overwrite=overwrite)
+                      logger=logger, overwrite=overwrite, cancel_event=cancel_event,
+                      custom_format=custom_format)
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([url])
         return (url, True, None)
     except Exception as e:
+        if cancel_event is not None and cancel_event.is_set():
+            return (url, False, CANCEL_MESSAGE)
         return (url, False, str(e))
 
 
@@ -259,8 +311,15 @@ def download_batch(
     download_dir: Optional[str] = None,
     logger: Optional[LogCollector] = None,
     overwrite: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+    custom_format: Optional[str] = None,
 ) -> list[tuple[str, bool, Optional[str]]]:
     """Download multiple URLs. Uses thread pool for concurrency when >1 URL.
+
+    Args:
+        cancel_event: Optional Event. When set, all downloads abort and the
+            results are reported as cancelled.
+        custom_format: yt-dlp format string used when mode == 'custom'.
 
     Returns:
         List of (url, success, error_message) tuples.
@@ -268,13 +327,15 @@ def download_batch(
     if len(urls) == 1:
         return [download_one(urls[0], mode, progress_hook, start_time, end_time,
                              ffmpeg_path=ffmpeg_path, download_dir=download_dir,
-                             logger=logger, overwrite=overwrite)]
+                             logger=logger, overwrite=overwrite,
+                             cancel_event=cancel_event, custom_format=custom_format)]
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {
             pool.submit(download_one, url, mode, progress_hook, start_time, end_time,
                         ffmpeg_path=ffmpeg_path, download_dir=download_dir,
-                        logger=logger, overwrite=overwrite): url
+                        logger=logger, overwrite=overwrite,
+                        cancel_event=cancel_event, custom_format=custom_format): url
             for url in urls
         }
         return [f.result() for f in as_completed(futures)]

@@ -1,2 +1,3 @@
 yt-dlp
 streamlit
+starlette==1.3.1

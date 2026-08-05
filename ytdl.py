@@ -10,10 +10,14 @@ import threading
 from typing import Optional
 
 from downloader import (
-    MAX_WORKERS,
-    DEFAULT_FFMPEG_PATH, DEFAULT_DOWNLOAD_DIR,
-    LogCollector, validate_ffmpeg, check_for_updates, download_batch,
     CANCEL_MESSAGE,
+    DEFAULT_DOWNLOAD_DIR,
+    DEFAULT_FFMPEG_PATH,
+    MAX_WORKERS,
+    LogCollector,
+    check_for_updates,
+    download_batch,
+    validate_ffmpeg,
 )
 
 

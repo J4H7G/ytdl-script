@@ -4,15 +4,16 @@ Provides format selection, yt-dlp option building, single/batch downloading,
 and yt-dlp self-update. Both ytdl.py (CLI) and app.py (Streamlit) import
 from this module.
 """
-import yt_dlp
 import os
-import sys
 import subprocess
+import sys
 import threading
-from typing import Any, Callable, Optional
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+from typing import Any, Optional
 
+import yt_dlp
+from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -91,7 +92,7 @@ def validate_ffmpeg(ffmpeg_path: str) -> str:
     try:
         result = subprocess.run(
             [ff_bin, "-version"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, check=False
         )
         if result.returncode != 0:
             return f"ffmpeg exists but failed to run: {result.stderr.strip()}"
@@ -345,7 +346,7 @@ def check_for_updates() -> str:
     try:
         result = subprocess.run(
             [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"],
-            capture_output=True, text=True
+            capture_output=True, text=True, check=False
         )
         if "Successfully installed" in result.stdout:
             return "Updated yt-dlp to latest version."

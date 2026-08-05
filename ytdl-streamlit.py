@@ -8,15 +8,21 @@ in downloader.py.
 import os
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable
+
 import streamlit as st
 
 from downloader import (
-    MODES, MAX_WORKERS,
-    DEFAULT_FFMPEG_PATH, DEFAULT_DOWNLOAD_DIR,
-    LogCollector, validate_ffmpeg, check_for_updates, download_one,
     CANCEL_MESSAGE,
+    DEFAULT_DOWNLOAD_DIR,
+    DEFAULT_FFMPEG_PATH,
+    MAX_WORKERS,
+    MODES,
+    LogCollector,
+    check_for_updates,
+    download_one,
+    validate_ffmpeg,
 )
 
 

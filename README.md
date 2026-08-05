@@ -1,7 +1,6 @@
 # YouTube Downloader
 
-A personal YouTube downloader using [yt-dlp](https://github.com/yt-dlp/yt-dlp), with 2 interfaces
-terminal (CLI) and Streamlit.
+A personal YouTube downloader using [yt-dlp](https://github.com/yt-dlp/yt-dlp), with 2 interfaces: terminal (CLI) and Streamlit (Browser).
 
 ## Cool stuff
 

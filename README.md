@@ -1,10 +1,9 @@
 # YouTube Downloader
 
-A personal YouTube downloader built on [yt-dlp](https://github.com/yt-dlp/yt-dlp), with both a
-terminal (CLI) and a browser-based (Streamlit) interface. Downloads can be run one at a time or
-in a batch, trimmed to a specific time range, converted to MP3, and cancelled while in flight.
+A personal YouTube downloader using [yt-dlp](https://github.com/yt-dlp/yt-dlp), with 2 interfaces
+terminal (CLI) and a Streamlit.
 
-## Features
+## Cool stuff
 
 - Multiple download quality modes: best available, 1080p, 720p, 480p, audio-only MP3, or a
   custom yt-dlp format string pasted by the user.
@@ -37,7 +36,7 @@ in a batch, trimmed to a specific time range, converted to MP3, and cancelled wh
   ```
 
 ## Installation and Running
-
+You can start immediately by using the provided scripts. Running the script will automatically download all prerequisites and start the program.
 ### Windows
 
 ```bat
@@ -60,7 +59,6 @@ run-ytdl-streamlit.bat    :: Browser interface (Streamlit)
 
 1. **URLs** — paste one URL per line; an empty line finishes the list.
 2. **Download mode** — choose 1-6 (see [Download Modes](README.md#download-modes)).
-   For option 6, paste a custom format string when prompted.
 3. **Timeframe (optional)** — a start and end time in `HH:MM:SS`, `MM:SS`, or seconds format.
    Leave blank to skip trimming.
 4. **Paths** — FFmpeg directory and download directory; press Enter to accept the defaults.
@@ -71,7 +69,7 @@ reported separately at the end.
 
 ### Web UI (Streamlit)
 
-`streamlit run ytdl-streamlit.py` opens the app in your browser.
+`streamlit run ytdl-streamlit.py` opens the app in your browser. And figure it out by yourself :)
 
 ## Download Modes
 
@@ -84,8 +82,9 @@ reported separately at the end.
 | 5 | Audio only (MP3) | Best audio, converted to MP3 via FFmpeg. |
 | 6 | Custom (paste format string) | Uses the format string you provide, passed straight to yt-dlp's `--format`. |
 
-The same modes are available in the web UI through the mode selector. Selecting the custom mode
-reveals a text field; the pasted string is the value of yt-dlp's `--format` option. Examples:
+The same modes are available in the web UI through the mode selector. 
+
+Custom format string examples:
 
 ```
 bestvideo[height<=1440]+bestaudio/best[height<=1440]     # up to 1440p
@@ -95,18 +94,6 @@ bestvideo[vcodec^=av01]+bestaudio[acodec=opus]/best      # AV1 + Opus
 
 The format string is not parsed or modified; yt-dlp validates it. If nothing is entered, the
 custom mode falls back to the best-quality string.
-
-## Cancelling a Download
-
-Cancellation is implemented with a shared `threading.Event`. When it is set, the yt-dlp progress
-hook raises `yt_dlp.utils.DownloadCancelled`, which aborts the in-flight download. Pending items
-in a batch return immediately as cancelled. Because cancellation is detected on yt-dlp progress
-ticks, a partially downloaded file may still take a moment to stop, and post-processing (such as
-MP3 conversion) is interrupted between stages.
-
-In the CLI, `Ctrl+C` is handled by a `SIGINT` handler that sets the cancel event instead of
-raising `KeyboardInterrupt`, so downloads abort cleanly and the script exits normally. In the web
-UI, the Cancel button sets the same event.
 
 ## Configuration
 
@@ -161,3 +148,6 @@ python -m unittest tests/test_downloader.py -v
   Linux/macOS install FFmpeg via your package manager and set `YTDL_FFMPEG_PATH`.
 - **Extraction errors on YouTube** — make sure Deno is installed and on `PATH`, then run the app
   again; it updates yt-dlp to the latest version on startup.
+
+## License
+Idfc lol
